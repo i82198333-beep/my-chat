@@ -59,7 +59,7 @@ io.on('connection', (socket) => {
 
   socket.on('register', (data) => {
     db.run("INSERT INTO users (username, password, bio) VALUES (?, ?, ?)", [data.username, data.password, "Привет! Я использую этот мессенджер."], function(err) {
-      if (err) socket.emit('register_response', { success: false, message: 'Имя занято!' });
+      if (err) socket.emit('register_response', { success: false, message: 'Имя уже занято!' });
       else socket.emit('register_response', { success: true });
     });
   });
@@ -69,7 +69,7 @@ io.on('connection', (socket) => {
       if (row) {
         socket.emit('login_response', { success: true, username: row.username, userId: row.id, avatarUrl: row.avatarUrl, bio: row.bio });
         sendMyContacts(row.username, socket); sendMyRequests(row.username, socket); sendMyGroups(row.username, socket);
-      } else socket.emit('login_response', { success: false, message: 'Ошибка входа!' });
+      } else socket.emit('login_response', { success: false, message: 'Неверный логин или пароль!' });
     });
   });
 
@@ -146,20 +146,62 @@ io.on('connection', (socket) => {
     });
   });
 
+  // ИСПРАВЛЕННАЯ ЛОГИКА ДОБАВЛЕНИЯ В ДРУЗЬЯ
   socket.on('send friend request', (data) => {
-    const target = data.target.trim(); const sender = data.owner;
-    db.get("SELECT username FROM users WHERE username = ? OR id = ?", [target, target], (err, row) => {
-      if (row && row.username !== sender) {
+    const target = data.target.trim(); 
+    const sender = data.owner;
+
+    if (target.toLowerCase() === sender.toLowerCase()) {
+      socket.emit('system alert', `❌ Нельзя добавить самого себя!`);
+      return;
+    }
+
+    // Ищем пользователя (нечувствительно к регистру букв)
+    db.get("SELECT username FROM users WHERE username LIKE ? OR id = ?", [target, target], (err, row) => {
+      if (row) {
+        // Проверяем, не в друзьях ли они уже
         db.get("SELECT * FROM contacts WHERE owner = ? AND contact = ?", [sender, row.username], (err, contactRow) => {
-          if (!contactRow) { db.run("INSERT OR IGNORE INTO friend_requests (sender, receiver) VALUES (?, ?)", [sender, row.username], () => { socket.emit('system alert', `✅ Заявка отправлена!`); io.emit('check requests'); }); }
+          if (contactRow) {
+            socket.emit('system alert', `❌ Пользователь "${row.username}" уже есть в ваших контактах!`);
+          } else {
+            // Проверяем, не отправлена ли заявка ранее
+            db.get("SELECT * FROM friend_requests WHERE sender = ? AND receiver = ?", [sender, row.username], (err, reqRow) => {
+              if (reqRow) {
+                socket.emit('system alert', `⏳ Вы уже отправляли заявку пользователю "${row.username}". Ожидайте ответа.`);
+              } else {
+                // Отправляем заявку
+                db.run("INSERT INTO friend_requests (sender, receiver) VALUES (?, ?)", [sender, row.username], () => {
+                  socket.emit('system alert', `✅ Заявка отправлена пользователю "${row.username}"!`);
+                  io.emit('check requests'); // Говорим всем клиентам проверить заявки
+                });
+              }
+            });
+          }
         });
+      } else {
+        socket.emit('system alert', `❌ Пользователь "${target}" не найден в базе! Возможно, вы ошиблись именем.`);
       }
     });
   });
 
   socket.on('get my requests', (myUsername) => sendMyRequests(myUsername, socket));
-  socket.on('accept request', (data) => { db.run("DELETE FROM friend_requests WHERE sender = ? AND receiver = ?", [data.sender, data.receiver], () => { db.run("INSERT OR IGNORE INTO contacts (owner, contact) VALUES (?, ?)", [data.receiver, data.sender]); db.run("INSERT OR IGNORE INTO contacts (owner, contact) VALUES (?, ?)", [data.sender, data.receiver], () => { io.emit('check contacts'); sendMyRequests(data.receiver, socket); }); }); });
-  socket.on('reject request', (data) => { db.run("DELETE FROM friend_requests WHERE sender = ? AND receiver = ?", [data.sender, data.receiver], () => sendMyRequests(data.receiver, socket)); });
+  
+  socket.on('accept request', (data) => { 
+    db.run("DELETE FROM friend_requests WHERE sender = ? AND receiver = ?", [data.sender, data.receiver], () => { 
+      db.run("INSERT OR IGNORE INTO contacts (owner, contact) VALUES (?, ?)", [data.receiver, data.sender]); 
+      db.run("INSERT OR IGNORE INTO contacts (owner, contact) VALUES (?, ?)", [data.sender, data.receiver], () => { 
+        io.emit('check contacts'); 
+        sendMyRequests(data.receiver, socket); 
+      }); 
+    }); 
+  });
+  
+  socket.on('reject request', (data) => { 
+    db.run("DELETE FROM friend_requests WHERE sender = ? AND receiver = ?", [data.sender, data.receiver], () => {
+      sendMyRequests(data.receiver, socket); 
+    }); 
+  });
+
   socket.on('get my contacts', (myUsername) => sendMyContacts(myUsername, socket));
   socket.on('request groups update', (username) => sendMyGroups(username, socket));
 
@@ -190,5 +232,6 @@ io.on('connection', (socket) => {
 
 }); 
 
+// Для Render:
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => { console.log('Сервер запущен на порту ' + PORT); });

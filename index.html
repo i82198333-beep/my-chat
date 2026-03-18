@@ -124,7 +124,6 @@
   <div id="active-call-screen">
     <div id="call-status">Установка соединения...</div>
     <video id="remote-video" autoplay playsinline></video>
-    <!-- СПЕЦИАЛЬНЫЙ ТЕГ ДЛЯ ЗВУКА -->
     <audio id="remote-audio" autoplay playsinline style="display:none;"></audio>
     <video id="local-video-call" autoplay muted playsinline></video>
     <div class="call-controls"><button id="btn-end-call" class="btn-end-call">Завершить ☎️</button></div>
@@ -239,6 +238,10 @@
     }
 
     document.getElementById('registerBtn').addEventListener('click', () => { if(userInp.value && passInp.value) socket.emit('register', { username: userInp.value, password: passInp.value }); });
+    
+    // ДОБАВЛЕН ВСПЛЫВАЮЩИЙ АЛЕРТ ДЛЯ ВСЕХ СООБЩЕНИЙ СЕРВЕРА
+    socket.on('system alert', (msg) => alert(msg));
+    
     socket.on('register_response', (data) => { if(data.success) alert("Успешно! Нажмите 'Войти'."); else alert("Ошибка: " + data.message); });
     document.getElementById('loginBtn').addEventListener('click', () => { if(userInp.value && passInp.value) socket.emit('login', { username: userInp.value, password: passInp.value }); });
     
@@ -247,8 +250,9 @@
         myName = data.username; myId = data.userId; myAvatar = data.avatarUrl; myBio = data.bio;
         document.getElementById('my-info-text').innerHTML = `👤 ${myName} | <b>ID: ${myId}</b>`;
         authScreen.style.display = "none"; appScreen.style.display = "flex"; 
-      } else alert("Ошибка!");
+      } else alert("Ошибка: " + data.message);
     });
+    
     document.getElementById('logoutBtn').addEventListener('click', () => window.location.reload());
 
     btnSettings.addEventListener('click', () => { renderAvatar(myAvatar, myName, epAvatar); epBio.value = myBio; editProfileModal.style.display = 'flex'; });
@@ -299,8 +303,15 @@
     document.getElementById('close-modal').addEventListener('click', () => document.getElementById('image-modal').style.display = 'none');
     document.getElementById('image-modal').addEventListener('click', (e) => { if (e.target !== document.getElementById('modal-img')) document.getElementById('image-modal').style.display = 'none'; });
 
-    document.getElementById('search-btn').addEventListener('click', () => { const inp = document.getElementById('search-input'); if (inp.value) { socket.emit('send friend request', { owner: myName, target: inp.value }); inp.value = ''; }});
-    socket.on('system alert', (msg) => alert(msg));
+    // ОДИН ОБРАБОТЧИК КНОПКИ ПОИСКА (БЕЗ ДУБЛЕЙ)
+    document.getElementById('search-btn').addEventListener('click', () => { 
+      const inp = document.getElementById('search-input'); 
+      if (inp.value.trim() !== '') { 
+        socket.emit('send friend request', { owner: myName, target: inp.value }); 
+        inp.value = ''; 
+      }
+    });
+    
     document.getElementById('btn-create-group').addEventListener('click', () => { const name = prompt("Название группы:"); if(name) socket.emit('create group', { username: myName, groupName: name }); });
     document.getElementById('btn-join-group').addEventListener('click', () => { const c = prompt("Код:"); if(c) socket.emit('join group by code', { username: myName, inviteCode: c.toUpperCase() }); });
 
@@ -462,24 +473,14 @@
       } 
     });
 
-    // === ФИНАЛЬНОЕ ИСПРАВЛЕНИЕ ЗВУКА В ЗВОНКАХ ===
+    // ЗВОНКИ
     let localStream, peerConnection; 
-    
-    const servers = { 
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' }
-      ] 
-    };
-    
+    const servers = { iceServers: [ { urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' } ] };
     let currentCallType = 'video';
 
     async function initiateCall(type) {
       currentCallType = type;
-      try { 
-        localStream = await navigator.mediaDevices.getUserMedia({ video: type === 'video', audio: true }); 
-      } 
+      try { localStream = await navigator.mediaDevices.getUserMedia({ video: type === 'video', audio: true }); } 
       catch (err) { alert("Устройства недоступны! Разрешите доступ к микрофону."); return; }
       
       document.getElementById('active-call-screen').style.display = 'flex'; 
@@ -488,31 +489,22 @@
       const remoteVid = document.getElementById('remote-video');
       const localVid = document.getElementById('local-video-call');
       
-      if(type === 'video') {
-        remoteVid.style.opacity = '1'; localVid.style.display = 'block'; localVid.srcObject = localStream;
-      } else {
-        remoteVid.style.opacity = '0'; localVid.style.display = 'none';
-      }
+      if(type === 'video') { remoteVid.style.opacity = '1'; localVid.style.display = 'block'; localVid.srcObject = localStream; } 
+      else { remoteVid.style.opacity = '0'; localVid.style.display = 'none'; }
       
       peerConnection = new RTCPeerConnection(servers); 
       localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
       
       peerConnection.ontrack = (event) => { 
         if (currentCallType === 'video') {
-          const remoteVid = document.getElementById('remote-video');
-          remoteVid.srcObject = event.streams[0]; 
-          remoteVid.play().catch(e => console.error(e)); 
+          const remoteVid = document.getElementById('remote-video'); remoteVid.srcObject = event.streams[0]; remoteVid.play().catch(e => console.error(e)); 
         } else {
-          // ИСПОЛЬЗУЕМ СПЕЦИАЛЬНЫЙ ТЕГ AUDIO ДЛЯ ГОЛОСОВЫХ ЗВОНКОВ
-          const remoteAud = document.getElementById('remote-audio');
-          remoteAud.srcObject = event.streams[0];
-          remoteAud.play().catch(e => console.error(e));
+          const remoteAud = document.getElementById('remote-audio'); remoteAud.srcObject = event.streams[0]; remoteAud.play().catch(e => console.error(e));
         }
         document.getElementById('call-status').innerText = ""; 
       };
       
       peerConnection.onicecandidate = (event) => { if (event.candidate) socket.emit('ice-candidate', { room: currentRoom, candidate: event.candidate }); };
-      
       const offer = await peerConnection.createOffer(); await peerConnection.setLocalDescription(offer);
       socket.emit('call-user', { room: currentRoom, offer: offer, callerName: myName, callType: type });
     }
@@ -531,37 +523,25 @@
         try { localStream = await navigator.mediaDevices.getUserMedia({ video: currentCallType === 'video', audio: true }); } 
         catch (err) { alert("Устройства недоступны!"); return; }
         
-        document.getElementById('active-call-screen').style.display = 'flex'; 
-        document.getElementById('call-status').innerText = "Соединение..."; 
-        
-        const remoteVid = document.getElementById('remote-video');
-        const localVid = document.getElementById('local-video-call');
+        document.getElementById('active-call-screen').style.display = 'flex'; document.getElementById('call-status').innerText = "Соединение..."; 
+        const remoteVid = document.getElementById('remote-video'); const localVid = document.getElementById('local-video-call');
 
-        if(currentCallType === 'video') {
-          remoteVid.style.opacity = '1'; localVid.style.display = 'block'; localVid.srcObject = localStream;
-        } else {
-          remoteVid.style.opacity = '0'; localVid.style.display = 'none';
-        }
+        if(currentCallType === 'video') { remoteVid.style.opacity = '1'; localVid.style.display = 'block'; localVid.srcObject = localStream; } 
+        else { remoteVid.style.opacity = '0'; localVid.style.display = 'none'; }
         
         peerConnection = new RTCPeerConnection(servers); 
         localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
         
         peerConnection.ontrack = (event) => { 
           if (currentCallType === 'video') {
-            const remoteVid = document.getElementById('remote-video');
-            remoteVid.srcObject = event.streams[0]; 
-            remoteVid.play().catch(e => console.error(e)); 
+            const remoteVid = document.getElementById('remote-video'); remoteVid.srcObject = event.streams[0]; remoteVid.play().catch(e => console.error(e)); 
           } else {
-             // ИСПОЛЬЗУЕМ СПЕЦИАЛЬНЫЙ ТЕГ AUDIO
-            const remoteAud = document.getElementById('remote-audio');
-            remoteAud.srcObject = event.streams[0];
-            remoteAud.play().catch(e => console.error(e));
+            const remoteAud = document.getElementById('remote-audio'); remoteAud.srcObject = event.streams[0]; remoteAud.play().catch(e => console.error(e));
           }
           document.getElementById('call-status').innerText = ""; 
         };
 
         peerConnection.onicecandidate = (event) => { if (event.candidate) socket.emit('ice-candidate', { room: currentRoom, candidate: event.candidate }); };
-        
         await peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
         const answer = await peerConnection.createAnswer(); await peerConnection.setLocalDescription(answer);
         socket.emit('make-answer', { room: currentRoom, answer: answer });
@@ -573,12 +553,10 @@
     socket.on('ice-candidate-received', async (candidate) => { if (peerConnection) await peerConnection.addIceCandidate(new RTCIceCandidate(candidate)); });
     
     function stopCall() { 
-      document.getElementById('active-call-screen').style.display = 'none'; 
-      document.getElementById('incoming-call-modal').style.display = 'none'; 
+      document.getElementById('active-call-screen').style.display = 'none'; document.getElementById('incoming-call-modal').style.display = 'none'; 
       if (peerConnection) { peerConnection.close(); peerConnection = null; } 
       if (localStream) { localStream.getTracks().forEach(track => track.stop()); localStream = null; } 
-      document.getElementById('remote-video').srcObject = null; document.getElementById('local-video-call').srcObject = null;
-      document.getElementById('remote-audio').srcObject = null; // Очищаем звук
+      document.getElementById('remote-video').srcObject = null; document.getElementById('local-video-call').srcObject = null; document.getElementById('remote-audio').srcObject = null; 
     }
     
     document.getElementById('btn-end-call').addEventListener('click', () => { socket.emit('end-call', currentRoom); stopCall(); });
